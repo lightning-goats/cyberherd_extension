@@ -259,7 +259,7 @@ class PaymentCoordinatorService:
             raise RuntimeError("CyberHerd payment credit unavailable; retry distribution")
         return bool(processed)
 
-    async def _process_payment_for_zap(self, payment, settings_override=None):
+    async def _process_payment_for_zap(self, payment, settings_override=None, *, active_targets_only=False):
         """Process a payment notification to detect LNURLp zaps.
         
         This method parses payment.extra["nostr"] for NIP-57 zap requests.
@@ -288,6 +288,9 @@ class PaymentCoordinatorService:
             # accounting. Once settlement and wallet scope are confirmed, a
             # relay outage cannot turn that committed payment into pending work.
             identity = self._normalize_payment_hash(getattr(payment, "payment_hash", None) or getattr(payment, "checking_id", None))
+            from .engagement_gate import was_discarded
+            if identity and await was_discarded(self.user_id, identity):
+                return False
             if identity and await crud.is_payment_processed(cast(str, self.user_id), identity, strict=True):
                 return True
 
@@ -546,6 +549,21 @@ class PaymentCoordinatorService:
                 f"source: {zap_request_source})"
             )
             
+            from .engagement_gate import allowed, defer, was_deferred, discard, active_targets
+            if not await allowed(self.user_id):
+                await defer(self.user_id, identity, target=target_note_id)
+                return False
+            if await was_deferred(self.user_id, identity):
+                active_targets_only = True
+
+            if active_targets_only:
+                from .subscriptions import _is_tracked_event
+                if not await _is_tracked_event(self.user_id, target_note_id, settings, self.app):
+                    if target_note_id not in active_targets(settings) and await was_deferred(self.user_id, identity):
+                        from .treats import key
+                        await discard(self.user_id, identity, key("deferred-zap", self.user_id, identity))
+                    return False
+
             # Check if zapper is already an existing active member
             # Existing members can zap ANY Lightning Goats note to increase their amount
             # New members must zap today's #CyberHerd tagged note
@@ -1204,7 +1222,7 @@ class PaymentCoordinatorService:
         }
         return status
 
-    async def _recover_missed_payment_zaps(self, settings) -> dict:
+    async def _recover_missed_payment_zaps(self, settings, *, active_targets_only=False) -> dict:
         """Recover missed LNURLp zaps by scanning recent payments to the herd wallet.
 
         This method scans payments sent to the configured herd wallet since the
@@ -1328,10 +1346,10 @@ class PaymentCoordinatorService:
                     # Note: Recovery now enforces current day validation - zaps are only
                     # processed for today's tracked notes
                     processed += 1
-                    res = await self._process_payment_for_zap(
-                        payment,
-                        settings_override=settings,
-                    )
+                    options = {"settings_override": settings}
+                    if active_targets_only:
+                        options["active_targets_only"] = True
+                    res = await self._process_payment_for_zap(payment, **options)
                     # Treat truthy result as success (some code paths may return True)
                     if res:
                         successful += 1

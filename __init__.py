@@ -105,6 +105,8 @@ def cyberherd_start():
             uid = settings.user_id
             if uid and await is_extension_enabled_for_user(uid):
                 await crud.recompute_member_payouts(uid)
+                from .services.allocations import initialize as initialize_allocations
+                await initialize_allocations(uid)
                 if settings.source_wallet:
                     await update_split_targets_proportional(settings.source_wallet, uid, strict=True)
         _start_daily_ready_background_tasks()

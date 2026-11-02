@@ -206,7 +206,12 @@ async def test_mismatched_invoice_never_paid_or_downgraded(
         is None
     )
     ordinary.assert_not_awaited()
-    assert not (await treats.record(row["id"]))["data"].get("zap_invoice_verified")
+    saved = (await treats.record(row["id"]))["data"]
+    assert saved["zap_invoice_verified"] is False
+    assert saved["zap_invoice_error"] == {
+        "amount": "amount_mismatch", "hash": "description_hash_mismatch",
+        "expired": "expired",
+    }[bad]
 
 
 @pytest.mark.anyio

@@ -169,6 +169,7 @@ async def test_shared_address_not_misattributed(audit_db, enabled):
 @pytest.mark.anyio
 async def test_threads_and_signed_retry_survive_cycles(audit_db, enabled, monkeypatch):
     await save_settings()
+    monkeypatch.setattr(treats, "_active_note_root", AsyncMock(return_value=ROOT))
     await treats.queue_member(
         "new_member",
         "owner",
@@ -224,7 +225,13 @@ async def test_threads_and_signed_retry_survive_cycles(audit_db, enabled, monkey
         [ROOT],
         "cyberherd",
     )
-    assert len(await rows("thread")) == 2
+    assert len(await rows("thread")) == 1
+    latest = next(
+        r
+        for r in await rows("message")
+        if r["data"]["values"].get("source_event_id") == "join3"
+    )
+    assert latest["data"]["thread"] == first["data"]["thread"]
 
 
 @pytest.mark.anyio
@@ -813,3 +820,169 @@ async def test_score_footer_uses_stored_template_and_actual_share(
     assert content.index("Total:") < content.index(
         "https://lightning-goats.com/leaderboard"
     )
+
+
+@pytest.mark.anyio
+async def test_daily_note_selects_original_interaction_and_no_payout_anchor(
+    audit_db, enabled
+):
+    payment, targets = await setup_distribution()
+    await treats.queue_member(
+        "new_member",
+        "owner",
+        {"member_pubkey": PUBKEY, "source_event_id": "join"},
+        "herd",
+        [ROOT],
+        "cyberherd",
+    )
+    first = (await rows("message"))[0]
+    original = first["data"]["thread"]
+    await treats.prepare_distribution(payment, targets)
+    assert (await rows("treat"))[0]["data"]["thread"] == original
+    assert not any(
+        r["data"]["event_type"] == "member_thread" for r in await rows("message")
+    )
+    await treats.cycle("owner", reset=True)
+    await treats.queue_member(
+        "new_member",
+        "owner",
+        {"member_pubkey": PUBKEY, "source_event_id": "tomorrow"},
+        "herd",
+        ["c" * 64],
+        "cyberherd",
+    )
+    latest = next(
+        r
+        for r in await rows("message")
+        if r["data"]["values"].get("source_event_id") == "tomorrow"
+    )
+    assert latest["data"]["thread"] != original
+    assert len(await rows("thread")) == 2
+
+
+@pytest.mark.anyio
+async def test_payout_before_interaction_waits_without_starting_a_new_thread(
+    audit_db, enabled
+):
+    payment, targets = await setup_distribution()
+    await treats.prepare_distribution(payment, targets)
+    assert not await rows("message")
+    waiting = (await rows("thread"))[0]
+    await treats.queue_member(
+        "new_member",
+        "owner",
+        {"member_pubkey": PUBKEY, "source_event_id": "late-join"},
+        "herd",
+        [],
+        "cyberherd",
+    )
+    joining = (await rows("message"))[0]
+    assert joining["data"]["thread"] == waiting["id"]
+    assert (await treats.record(waiting["id"]))["data"]["join_message"] == joining["id"]
+
+
+@pytest.mark.anyio
+async def test_existing_fallback_cannot_replace_original_payout_reply(
+    audit_db, enabled, monkeypatch
+):
+    payment, targets = await setup_distribution()
+    token = await treats.cycle("owner")
+    await treats.put(
+        "fallback-message",
+        "owner",
+        "message",
+        "submitted",
+        {"event_type": "member_thread"},
+    )
+    await treats.put(
+        "fallback-thread",
+        "owner",
+        "thread",
+        "submitted",
+        {
+            "pubkey": PUBKEY,
+            "cycle": token,
+            "root": ROOT,
+            "stream_address": None,
+            "join_message": "fallback-message",
+            "event_id": "f" * 64,
+            "wallet": "herd",
+        },
+    )
+    await treats.queue_member(
+        "new_member",
+        "owner",
+        {"member_pubkey": PUBKEY, "source_event_id": "join"},
+        "herd",
+        [ROOT],
+        "cyberherd",
+    )
+    joining = next(
+        r for r in await rows("message") if r["data"]["event_type"] == "new_member"
+    )
+    original = await treats.record(joining["data"]["thread"])
+    original["data"]["event_id"] = "e" * 64
+    await treats.put(original["id"], "owner", "thread", "submitted", original["data"])
+    from lnbits.extensions.cyberherd.services import zaps
+
+    zap_thread, zap_event = await zaps._interaction_context(
+        {"user_id": "owner"},
+        {"thread": "fallback-thread", "pubkey": PUBKEY, "cycle": token},
+    )
+    assert zap_event == "e" * 64
+    assert zap_thread["root"] == ROOT
+    await treats.prepare_distribution(payment, targets)
+    recipient = (await rows("treat"))[0]
+    assert recipient["data"]["thread"] == original["id"]
+    recipient["state"] = "paid"
+    recipient["data"]["amount_msat"] = 1000
+    await treats._queue_treat(recipient)
+    notice = next(
+        r
+        for r in await rows("message")
+        if r["data"]["event_type"] == "cyber_herd_treats"
+    )
+    publish = AsyncMock()
+    monkeypatch.setattr(
+        messages, "render_member_message", AsyncMock(return_value="Treat")
+    )
+    monkeypatch.setattr(messages, "publish_note", publish)
+    await treats._publish(notice)
+    assert publish.await_args.kwargs["e_tags"] == [ROOT, "e" * 64]
+    assert "f" * 64 not in publish.await_args.kwargs["e_tags"]
+
+
+@pytest.mark.anyio
+async def test_active_note_never_reuses_previous_daily_note_thread(
+    audit_db, enabled, monkeypatch
+):
+    payment, targets = await setup_distribution()
+    await treats.queue_member(
+        "new_member",
+        "owner",
+        {"member_pubkey": PUBKEY, "source_event_id": "old"},
+        "herd",
+        [ROOT],
+        "cyberherd",
+    )
+    old = (await rows("message"))[0]["data"]["thread"]
+    active = "c" * 64
+    monkeypatch.setattr(treats, "_active_note_root", AsyncMock(return_value=active))
+    await treats.prepare_distribution(payment, targets)
+    recipient = (await rows("treat"))[0]
+    assert recipient["data"]["thread"] != old
+    assert (await treats.record(recipient["data"]["thread"]))["data"]["root"] == active
+    await treats.queue_member(
+        "new_member",
+        "owner",
+        {"member_pubkey": PUBKEY, "source_event_id": "new"},
+        "herd",
+        [active],
+        "cyberherd",
+    )
+    joining = next(
+        r
+        for r in await rows("message")
+        if r["data"]["values"].get("source_event_id") == "new"
+    )
+    assert recipient["data"]["thread"] == joining["data"]["thread"]

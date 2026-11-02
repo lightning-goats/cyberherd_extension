@@ -300,10 +300,10 @@ The CyberHerd works automatically behind the scenes:
 - **Social awards count once**: Each social type counts once per owner/pubkey/cycle and survives eviction or deletion
 - **Headbutt consequences**: Getting headbutted resets the membership zap score to zero. Social awards remain recorded and contribute again only after valid re-entry
 - **Threshold payout cycles**: Each full threshold cycle transfers exactly the configured trigger amount from the herd wallet to the CyberHerd distribution wallet. The remainder stays in the herd wallet. With a 1,000-sat trigger, 1,234 sats produces one feeding and one 1,000-sat transfer, leaving 234 sats. A 2,345-sat balance produces two feedings and two separate 1,000-sat transfers, leaving 345 sats. Each received payment produces one feeder-triggered announcement for its entire batch. At most three feeder activations are rewarded per received payment. Additional full thresholds still produce separate CyberHerd payouts: 4,345 sats means three feeder activations and four 1,000-sat transfers, leaving 345 sats. Within one payment, feeder requests are spaced six seconds apart; separate payments retain the configured cooldown. Both respect the override switch.
-- **CyberHerd treats**: Confirmed member payouts receive a named Nostr mention in that member's thread, replying to their joining message for the membership cycle. Later membership updates reuse that branch. New membership cycles start new branches; late settlements stay attached to their original cycle.
+- **CyberHerd treats**: Confirmed member payouts receive a named Nostr mention in that user's original interaction thread for the associated active #CyberHerd note. Later updates and no-treat notices reuse the same branch. A different daily tagged note starts a separate thread; late settlements retain their original note association.
 - **Small shares**: A share that cannot cover the routing reserve and a whole-satoshi payment, or the recipient's minimum, is skipped. “The big goats ate all the food this round” explains the missed treat. The `cyber_herd_no_treats` category provides varied goat-themed explanations; confirmed payments use the existing `cyber_herd_treats` category. All wording, including optional repost hints and feeding summaries, comes from editable `cyberherd_messaging` database templates. An occasional repost suggestion appears only if the member has not already earned the repost award, at most once per membership cycle. Skipped amounts are not credited as a member balance or carried forward.
 - **Reliable announcements**: `cyberherd_messaging` renders, signs and submits all member-thread messages. Pending or failed payments are never announced as received. Messages survive a restart and reuse the same signed event on retry. Goat operations payouts and ambiguous shared recipient addresses do not produce member treat notices.
-- **Existing members after upgrade**: Older joining messages have no stored publication receipt. Their first update creates a clearly labeled member-thread anchor rather than pretending to know the old joining event ID. New joins retain the actual signed event ID.
+- **Existing members after upgrade**: Older joining messages may have no stored publication receipt. Payout announcements wait for a real interaction receipt instead of creating a separate member-thread anchor. Payments continue independently; existing signed retries keep their original event ID.
 - **Feeding recovery**: Confirmed feeding requests resume their recorded transfer after interruption. An uncertain feeder request is held for operator reconciliation rather than automatically repeated.
 - **Configurable split**: The configured member allocation limits the CyberHerd pool; unused member allocation goes to the goat wallet. There is no one-percentage-point reservation or minimum allocation per slot
 
@@ -385,16 +385,16 @@ a queued notice. Older distributions without this snapshot retain their original
 wording. The breakdown is an editable CyberHerd Messaging database template.
 
 Non-payout messages save a separate current-score snapshot when queued. Joining,
-successful headbutts, engagement updates, and member-thread anchors show cumulative
+successful headbutts and engagement updates show cumulative
 contributions, total points, and the current percentage of the distribution after
-the member allocation is applied. They say that shares can change before
-distribution, and do not claim that a payment has occurred. Engagement updates
+the member allocation is applied, without claiming that a payment has occurred.
+Engagement updates
 also show the points added by that interaction; repeated likes/reposts add zero
 and retain the existing duplicate-message suppression. Rejected admissions explain
 that the attempt earned no membership points or share; qualifying social evidence
 can contribute after a later qualifying join. Rejections do not reserve a joining
 message thread. Feeder announcements show active member count, total herd points,
-member allocation and the existing feeding/payout cycle counts, once per payment.
+and member allocation, once per payment per destination.
 These summaries use editable CyberHerd Messaging database templates (migration 7).
 Older queued messages without a snapshot keep their saved wording.
 
@@ -447,9 +447,9 @@ Joining, engagement, headbutt and treat messages preserve their conversation
 address in the durable queue. Stream messages are kind-1311 chat messages with
 the stream `a` root and a direct `e` reply to the member's joining chat message.
 A member can have separate note/stream conversation branches while sharing one
-membership score. Treat notices retain the first joining conversation of that
-membership cycle. Feeder announcements select one authenticated active stream
-chat when queued and remain one message per received payment. Signed retries and
+membership score. Treat notices retain the original interaction conversation for
+the associated tagged CyberHerd note. Feeder announcements retain a standalone kind-1 note and select one authenticated
+active-stream chat copy when queued, once per payment per destination. Signed retries and
 queued contexts retain their original channel even if the stream changes later.
 Zap payouts referencing a joining chat message identify its kind as 1311.
 
@@ -464,7 +464,9 @@ and only when the operator pause switch is confirmed OFF. Removing the
 invitation messages include the saved count of filled/open places; a full herd
 explains that likes cannot headbutt while qualifying zaps and eligible reposts can.
 
-The chat status observer only reads OpenHAB. A confirmed feeder pause or
+Availability announcements are optional: deleting the pause/resume template
+categories disables them without restoring them on each render. Where enabled,
+the chat status observer only reads OpenHAB. A confirmed feeder pause or
 resumption is queued once as a kind-1 note and, when an active stream exists, once as a
 kind-1311 chat message. Each destination has an independent durable identity and
 retry record. Consecutive transitions retain their order in each destination.
@@ -473,16 +475,13 @@ reading establishes a quiet baseline; an initial ON reading announces the pause.
 Unknown, NULL, UNDEF and unavailable readings do not announce re-enabling or
 advance the last confirmed state. Notes still work without a live stream.
 
-The single feeder-triggered message reports OpenHAB command acceptance rather
-than claiming physical food delivery. A completed batch can post a separate chat
-reply with the recorded number of accepted feeder commands and completed
-CyberHerd funding transfers. An ambiguous command reports uncertainty and operator
-reconciliation, not success or physical failure. Its automatic replay remains
-blocked by the existing feeding safety rules. These replies retain the trigger
-message's chat and wait for that message to be submitted before replying.
-Recipient treat announcements continue to follow independently settled payments.
-There is no physical delivery sensor in this integration, so no message claims
-that food was physically dispensed.
+Feeder-triggered announcements use the historical `feeder_trigger` templates,
+with one regular note and one active-stream chat copy per received payment.
+Command-acceptance, batch-completion and uncertain-outcome diagnostics remain
+internal records and are not public notices. An uncertain physical command still
+blocks automatic replay under the existing feeding safety rules. Recipient treat
+announcements follow independently settled payments; relay submission and command
+acceptance do not independently prove physical food delivery.
 
 CyberHerd Messaging migration 9 installs editable wording for these notices,
 command acknowledgments and herd-capacity footers without replacing custom rows
@@ -523,3 +522,75 @@ is preferred. Older versions of that same stream remain reference aliases rather
 than additional displayed targets. Unrelated notes and unsigned or unlinked goals
 are not added. Qualifying goal zaps, reposts and likes use the same membership and
 once-per-cycle social scoring rules as the other broadcast targets.
+
+
+### Feeder availability and deferred interactions
+
+CyberHerd admits members and changes engagement points only while the local
+OpenHAB feeder override is confirmed OFF. ON, unknown, and unavailable readings
+defer likes, reposts and settled zaps without marking them as applied. Incoming
+Lightning payments still settle normally.
+
+When the feeder resumes, recovery refreshes the active tracked CyberHerd targets
+before replaying deferred interactions. Only interactions targeting those active
+note, stream or linked-goal IDs qualify then. Deferred zaps retain this active-target
+restriction even if a different retry path processes them. Ordinary existing-member
+zaps processed while active keep their existing project-note eligibility rules.
+Membership-thread messages also wait while the feeder is paused or unavailable.
+
+Interaction messages identify likes, reposts, or the individual zap amount. A
+34-sat zap taking a member from 34 to 68 sats displays an increment of 34 sats and
+a cumulative total of 68 sats. The score summary uses the same cumulative amount.
+The optional status sentence about shares changing before distribution is no
+longer appended. All new interaction labels remain editable Messaging templates;
+migration 13 adds them without replacing custom wording and removes that exact
+status sentence from existing templates. Previously signed notes keep their bytes.
+
+
+Deferred interactions targeting notes that are no longer active are removed from
+the local deferred queue. A minimal discard receipt prevents wallet-history or
+relay replays from recreating or crediting that stale work. The original Lightning
+payment and historical membership records are preserved. Cleanup recognizes old
+versions of the same currently active stream as aliases, scopes all work by
+owner, and waits if target discovery has not populated the active list yet.
+
+
+### Herd-wide share snapshots
+
+An interaction message that changes the allocation includes one compact list of
+all active CyberHerd members and their updated percentages. Each percentage is
+of the whole distribution, so the rows normally sum to the configured member
+pool (10% when configured that way). The snapshot uses the same calculation as
+member shares and split targets; it is frozen with the membership change.
+Unchanged percentages and duplicate interactions do not add another snapshot.
+
+Joins, qualifying zaps, first likes/reposts and successful headbutts use their
+existing per-user interaction thread. Manual member removals and activations
+can also carry a roster-change message and snapshot when they change shares.
+An empty herd is labeled explicitly. Payout messages retain their separate,
+frozen payout breakdown rather than showing a new current-allocation snapshot.
+The snapshot lists names without adding extra mentions or separate replies to
+every member.
+
+Messaging migration 14 adds editable `cyber_herd_share_header`,
+`cyber_herd_share_row`, `cyber_herd_share_empty`, `member_removed`, and
+`member_added` templates. Custom edits are preserved; removing a snapshot template
+opts out of that optional footer without suppressing the interaction itself.
+
+Interaction identities are durable and scoped by owner, member and source event.
+Live delivery, recovery, event-type aliases, `msg:` aliases, and restarts reuse
+one outbox message. Existing message receipts are indexed before event intake;
+retries continue to use the same signed event ID. A snapshot is part of that
+message, never a second notification for the same interaction.
+
+### Member announcements in stream chat and websocket display names
+
+Member joins and updates also appear in the active stream chat. Each interaction
+is sent once to each destination; the existing regular-note thread remains the
+member payout thread. The live websocket overlay receives only one copy and uses
+human display names instead of Nostr npub/nprofile identifiers.
+
+Feeder triggers publish a regular kind-1 note as well as an active-stream chat
+copy, using the historical feeder templates. Command-acceptance and batch-outcome
+diagnostics are internal records, not public announcements. Treat zap invoices
+with a nonmatching description hash remain unpaid; strict validation is retained.

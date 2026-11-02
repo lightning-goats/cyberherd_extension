@@ -42,7 +42,8 @@ with an occasional, once-per-cycle repost hint only when the repost award is
 unearned. All message wording is stored in `cyberherd_messaging` templates. Signed
 Nostr events are saved before submission and retries reuse the event ID. A relay
 submission does not prove remote relay acceptance. Older joins without a stored
-event receipt receive an explicitly labeled member-thread anchor.
+event receipt wait for an original interaction receipt; payouts do not create
+a separate public member-thread anchor.
 
 ### Coordinated upgrade requirement
 
@@ -333,14 +334,31 @@ LNURL endpoints retain ordinary Lightning payments. The member pool remains
 capped by the configured allocation. Update the required SplitPayments companion
 patch when upgrading these three extensions.
 
-Invitations and feeder outcome summaries also use stream chat; daily resets do
-not. Pause and re-enabling notices go to kind-1 notes and the associated chat,
-with durable per-transition deduplication across restarts and stream refreshes.
-Evening pauses use read-only local OpenHAB Astro phase, sunset and direct
-radiation context to select foraging and overnight stream sign-off wording.
-Changing sunlight never repeats a notice for an already-paused feeder.
+Member joins and updates retain their kind-1 interaction threads and also go to
+active stream chat, once per interaction per channel. Chat copies do not replace
+the original payout thread or duplicate websocket overlay messages. Websocket
+member messages use display names instead of Nostr identifiers.
+
+Each feeding payment produces one regular kind-1 feeder announcement and, while
+a stream is live, one chat copy. Both use the historical `feeder_trigger` template
+pool. Command-acceptance, batch-summary and uncertain-outcome diagnostics are not
+public announcements. Stream invitations remain available; daily resets are not
+copied to chat. Deleting optional availability template categories disables those
+announcements, with the deletion preserved across subsequent renders.
 
 All wording lives in CyberHerd Messaging templates. Upgrade messaging through
-migration 12 for the expanded invitation, score, feeder and evening categories.
+migration 14 for editable interaction and herd-wide share summaries.
 See [the explanation](cyberherd_explanation.md) for the complete rules and solar
 selection details.
+
+## Engagement recovery and invoice validation
+
+Paused-feeder interactions are deferred and replayed only for currently active
+broadcast targets. Stale deferred targets are discarded without deleting the
+original Lightning payments. Interaction identities and frozen herd-wide share
+snapshots prevent duplicate announcements across recovery and restart paths.
+
+Treat zap invoices enforce amount, expiry and signed-request description hashes.
+Providers returning nonmatching commitments remain blocked; internal delivery
+records retain the precise rejection reason. No provider-specific verification
+exception or automatic historical payment retry is enabled.

@@ -880,8 +880,15 @@ class EnhancedHeadbuttService:
         class RejectedPayment(Exception):
             pass
 
+        from .engagement_gate import allowed
+
+        from . import allocations
+        allocation_snapshot = None
+        allocation_before = None
         callbacks = []
         async with _get_headbutt_lock():
+            if not await allowed(self.user_id):
+                return None
             day_settings = await self.db.get_settings(self.user_id)
             if getattr(day_settings, "midnight_reset_enabled", True):
                 await ensure_membership_day(self.user_id, self.app, admission_lock_held=True)
@@ -891,6 +898,8 @@ class EnhancedHeadbuttService:
                         result = {"status": "duplicate"}
                     else:
                         self._permanent_rejection = None
+                        if self.db is crud:
+                            allocation_before = await allocations.capture(self.user_id)
                         result = await self._attempt_headbutt_locked(attacker)
                         if payment_effect is not None and not result:
                             if self._permanent_rejection:
@@ -899,15 +908,20 @@ class EnhancedHeadbuttService:
                                 raise RejectedPayment()
                         if result and payment_success is not None:
                             await payment_success()
+                    if self.db is crud:
+                        allocation_snapshot = await allocations.capture(self.user_id)
+                        if allocation_snapshot and allocation_before:
+                            allocation_snapshot["changed"] = allocation_before["signature"] != allocation_snapshot["signature"]
             except RejectedPayment:
                 result = None
         # Notifications can trigger downstream work that needs admission/day
         # locks, so they run after both the DB transaction and lock release.
-        for callback in callbacks:
-            try:
-                await callback()
-            except Exception as exc:
-                logger.warning(f"CyberHerd after-commit notification failed: {exc}")
+        with allocations.use(allocation_snapshot):
+            for callback in callbacks:
+                try:
+                    await callback()
+                except Exception as exc:
+                    logger.warning(f"CyberHerd after-commit notification failed: {exc}")
         return result
 
     async def _attempt_headbutt_locked(self, attacker: Any) -> dict[str, Any] | None:
@@ -1144,6 +1158,7 @@ class EnhancedHeadbuttService:
                 member_display_name=member_display_name,
                 member_nprofile=member_nprofile,
                 increase_amount=increase_amount_int,
+                interaction_kind=6 if is_repost else 7 if is_reaction else 9734,
                 new_total=new_total_int,
                 initial_amount=increase_amount_int if not was_active else None,
                 note_id=note_id,
@@ -1419,6 +1434,7 @@ class EnhancedHeadbuttService:
         member_display_name: str | None,
         member_nprofile: str | None,
         increase_amount: int | None = None,
+        interaction_kind: int | None = None,
         new_total: int | None = None,
         initial_amount: int | None = None,
         note_id: str | None = None,
@@ -1533,6 +1549,8 @@ class EnhancedHeadbuttService:
                     "difference": new_total_val - increase_val if new_total_val and increase_val else 0,
                 }
 
+            if interaction_kind is not None:
+                values["interaction_kind"] = interaction_kind
             if feeder_difference is not None:
                 values["difference"] = feeder_difference
             if spots_remaining is not None:

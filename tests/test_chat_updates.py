@@ -26,6 +26,7 @@ from lnbits.extensions.lightning_goats.services.openhab import OpenHABService
 # ruff: noqa: S608
 audit_db = _audit_db
 messaging_db = _messaging_db
+_real_notice_enabled = chat_updates.notice_enabled
 
 
 @pytest.fixture
@@ -176,6 +177,7 @@ async def test_availability_observer_reads_state_without_actuating(
 async def test_batch_notice_is_atomic_and_does_not_claim_physical_delivery(
     messaging_db, monkeypatch
 ):
+    monkeypatch.setattr(chat_updates, "notice_enabled", _real_notice_enabled)
     monkeypatch.setattr("random.choice", lambda templates: templates[0])
     await save_settings(herd_wallet="herd")
     stream = stream_event()
@@ -195,20 +197,29 @@ async def test_batch_notice_is_atomic_and_does_not_claim_physical_delivery(
         for r in await rows("message")
         if r["data"]["event_type"] == "feeder_batch_finished"
     ]
-    assert len(notices) == 1
-    notice = notices[0]["data"]
-    assert notice["values"] == {"accepted_feedings": 3, "funding_cycles": 3}
-    content = await messages.render_stream_notice(
-        "feeder_batch_finished", notice["values"], "owner"
-    )
-    assert "Physical food delivery is not confirmed" in content
-    assert "funding transfer(s) completed" in content
-    assert notice["reply_message"] == treats.key("feeder-notice", "owner", "deposit")
-    # Publication waits for the original trigger notice so the outcome can reply to it.
+    assert not notices
+    assert len(await rows("message")) == 2  # Feeder note and stream-chat copy.
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("event_type", sorted(chat_updates.INTERNAL_FEEDER_CATEGORIES))
+async def test_diagnostics_are_never_queued_or_published(
+    audit_db, monkeypatch, event_type
+):
+    monkeypatch.setattr(chat_updates, "notice_enabled", _real_notice_enabled)
+    enabled = AsyncMock()
+    monkeypatch.setattr(messages_crud, "ensure_default_templates", enabled)
+    assert not await chat_updates.notice_enabled("owner", event_type)
+    enabled.assert_not_awaited()
+    identifier = treats.key("old-diagnostic", event_type)
+    await treats.put(identifier, "owner", "message", "queued", {
+        "event_type": event_type, "signed": {"id": "f" * 64},
+    })
     publish = AsyncMock()
-    monkeypatch.setattr(messages, "publish_note", publish)
-    await treats._publish(notices[0])
+    monkeypatch.setattr(messages, "publish_signed_note", publish)
+    await treats._publish(await treats.record(identifier))
     publish.assert_not_awaited()
+    assert (await treats.record(identifier))["state"] == "suppressed"
 
 
 @pytest.mark.anyio
@@ -341,7 +352,7 @@ async def test_template_upgrade_entrypoints_accept_runner_connection(
             "cyberherd_messaging",
             SimpleNamespace(version=9),
         )
-    assert versions == [10, 11, 12]
+    assert versions == [10, 11, 12, 13, 14]
     assert (
         len(
             await messages_crud.get_message_templates(

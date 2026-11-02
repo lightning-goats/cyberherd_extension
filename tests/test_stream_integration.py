@@ -225,8 +225,14 @@ async def test_one_feeder_notice_fixes_chat_at_queue_time(audit_db):
         "cyberherd",
     )
     notices = await rows("message")
-    assert len(notices) == 1
-    assert notices[0]["data"]["stream_address"] == extract_30311_address(event)
+    assert len(notices) == 2
+    chat = next(r for r in notices if r["data"].get("stream_address"))
+    note = next(r for r in notices if not r["data"].get("stream_address"))
+    assert chat["data"]["stream_address"] == extract_30311_address(event)
+    assert note["data"]["roots"] == []
+    assert note["data"]["values"] == chat["data"]["values"]
+    assert note["data"]["nostr_only"]
+
 
 
 @pytest.mark.anyio
@@ -437,3 +443,73 @@ async def test_evening_chat_only_reuses_a_recent_authenticated_ended_stream(audi
     await streams.remember("owner", recent)
     assert (await streams.closing_chat("owner"))["id"] == recent["id"]
     assert await streams.active("owner") is None
+
+
+@pytest.mark.anyio
+async def test_stream_refresh_reuses_member_interaction_for_same_daily_note(
+    audit_db, monkeypatch
+):
+    event, _ = await tracked_stream()
+    address = extract_30311_address(event)
+    monkeypatch.setattr(treats, "_active_note_root", AsyncMock(return_value=ROOT))
+    await treats.queue_member(
+        "new_member",
+        "owner",
+        {"member_pubkey": PUBKEY, "source_event_id": "join", "stream_address": address},
+        "herd",
+        [event["id"]],
+        "cyberherd",
+    )
+    first = (await rows("message"))[0]
+    await treats.queue_member(
+        "existing_member_repost",
+        "owner",
+        {
+            "member_pubkey": PUBKEY,
+            "source_event_id": "repost",
+            "stream_address": address,
+        },
+        "herd",
+        ["c" * 64],
+        "cyberherd",
+    )
+    assert len(await rows("thread")) == 1
+    assert all(
+        r["data"]["thread"] == first["data"]["thread"] for r in await rows("message")
+    )
+
+
+@pytest.mark.anyio
+async def test_feeder_publishes_one_note_and_one_chat_without_duplicate_overlay(
+    audit_db, monkeypatch
+):
+    event, _ = await tracked_stream()
+    monkeypatch.setattr(
+        "lnbits.extensions.cyberherd.utils.common.is_extension_enabled_for_user",
+        AsyncMock(return_value=True),
+    )
+    monkeypatch.setattr(
+        messaging, "render_feeder_message", AsyncMock(return_value="Historical feeder")
+    )
+    calls = []
+
+    async def publish(content, **kwargs):
+        calls.append(kwargs)
+        kwargs["receipt"].update(event_id=str(len(calls)) * 64, submitted=True)
+
+    monkeypatch.setattr(messaging, "publish_note", publish)
+    overlay = AsyncMock()
+    monkeypatch.setattr(messaging, "send_to_websocket_clients", overlay)
+    for _ in range(2):
+        await treats.queue_feeder(
+            "owner", "herd", "payment", {"new_amount": 3456}, "cyberherd"
+        )
+        await treats.process_once()
+    assert len(calls) == 2
+    assert sum(c["reply_to_30311_a_tag"] is None for c in calls) == 1
+    assert sum(
+        c["reply_to_30311_a_tag"] == extract_30311_address(event) for c in calls
+    ) == 1
+    assert next(c for c in calls if c["reply_to_30311_a_tag"] is None)["e_tags"] == []
+    assert overlay.await_count == 1
+    assert all(r["state"] == "submitted" for r in await rows("message"))

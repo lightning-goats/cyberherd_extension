@@ -590,7 +590,7 @@ async def _append_today(user_id: str | None, eff_pub: str | None, tags: list[str
     return True
 
 
-async def force_requery_for_user(app, user_id: str) -> list[str]:
+async def force_requery_for_user(app, user_id: str, *, active_targets_only=False) -> list[str]:
     """Force recovery of missed events from today for a specific user.
     
     This function:
@@ -789,7 +789,10 @@ async def force_requery_for_user(app, user_id: str) -> list[str]:
             # This ensures payment recovery sees the notes we just detected
             settings.tracked_event_ids = all_tracked_ids
             
-            payment_result = await monitor._recover_missed_payment_zaps(settings)
+            if active_targets_only:
+                payment_result = await monitor._recover_missed_payment_zaps(settings, active_targets_only=True)
+            else:
+                payment_result = await monitor._recover_missed_payment_zaps(settings)
             if payment_result:
                 scanned = payment_result.get("scanned", 0)
                 processed = payment_result.get("processed", 0)
@@ -1022,6 +1025,10 @@ async def _observe_qualifying_engagement(user_id, event, note_id, settings):
 
     refresh = False
     async with _get_headbutt_lock():
+        from .engagement_gate import allowed, defer_social
+        if not await allowed(user_id):
+            await defer_social(user_id, event, targets=[note_id])
+            return False
         if getattr(settings, "midnight_reset_enabled", True):
             await ensure_membership_day(user_id, admission_lock_held=True)
         async with crud.admission_transaction():
@@ -1086,6 +1093,13 @@ async def process_event_for_user(user_id: str, event: dict, settings, app, recov
             )
             return False
 
+        if kind in (6, 7, 16):
+            from .engagement_gate import allowed, defer_social, was_discarded
+            if await was_discarded(user_id, eid):
+                return False
+            if not await allowed(user_id):
+                await defer_social(user_id, event)
+                return False
         eff_pub = get_effective_pubkey(settings)
         tags = getattr(settings, "tracked_tags", [])
 

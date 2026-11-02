@@ -2526,7 +2526,9 @@ async def api_delete_member(
 ):
     try:
         user_id = wallet_info.wallet.user
-        await crud.delete_cyberherd_member_by_pubkey(pubkey, user_id)
+        from .services.allocations import removal
+        async with removal(user_id, pubkey):
+            await crud.delete_cyberherd_member_by_pubkey(pubkey, user_id)
         return {"ok": True}
     except Exception as e:
         logger.warning(f"Cyberherd: delete member failed {pubkey[:8]}…: {e}")
@@ -2542,7 +2544,9 @@ async def api_activate_member(
     try:
         user_id = wallet_info.wallet.user
         # zero increase just forces is_active=1 via update_and_activate_member
-        await crud.update_and_activate_member(pubkey, 0, user_id)
+        from .services.allocations import removal
+        async with removal(user_id, pubkey, event_type="member_added"):
+            await crud.update_and_activate_member(pubkey, 0, user_id)
         
         return {"ok": True}
     except Exception as e:
@@ -2557,7 +2561,9 @@ async def api_deactivate_member(
     wallet_info: WalletTypeInfo = Depends(require_admin_key),
 ):
     try:
-        await crud.deactivate_cyberherd_member(pubkey, user_id=wallet_info.wallet.user)
+        from .services.allocations import removal
+        async with removal(wallet_info.wallet.user, pubkey):
+            await crud.deactivate_cyberherd_member(pubkey, user_id=wallet_info.wallet.user)
         return {"ok": True}
     except Exception as e:
         logger.warning(f"Cyberherd: deactivate member failed {pubkey[:8]}…: {e}")
@@ -2576,7 +2582,9 @@ async def api_ban_member(
     """
     try:
         user_id = wallet_info.wallet.user
-        success = await crud.set_member_ban_status(pubkey, banned=True, user_id=user_id)
+        from .services.allocations import removal
+        async with removal(user_id, pubkey):
+            success = await crud.set_member_ban_status(pubkey, banned=True, user_id=user_id)
         if success:
             return {"ok": True, "banned": True}
         else:

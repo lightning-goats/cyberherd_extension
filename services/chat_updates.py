@@ -16,6 +16,28 @@ INVITATION_INTERVAL_SECONDS = 7200
 CHECK_INTERVAL_SECONDS = 60
 _update_lock = asyncio.Lock()
 
+# Command diagnostics belong in internal logs, never in public Nostr messages.
+INTERNAL_FEEDER_CATEGORIES = frozenset(
+    {
+        "feeder_command_accepted",
+        "feeder_batch_summary",
+        "feeder_batch_finished",
+        "feeder_outcome_uncertain",
+    }
+)
+
+
+async def notice_enabled(owner, event_type):
+    if event_type in INTERNAL_FEEDER_CATEGORIES:
+        return False
+    from lnbits.extensions.cyberherd_messaging.crud import (
+        ensure_default_templates,
+        get_message_templates,
+    )
+
+    await ensure_default_templates(owner)
+    return bool(await get_message_templates(owner, event_type))
+
 
 async def queue_notice(
     owner,
@@ -29,6 +51,8 @@ async def queue_notice(
     destination="chat"
 ):
     """Store one destination and immutable inputs for each stream-chat notice."""
+    if not await notice_enabled(owner, event_type):
+        return False
     address = extract_30311_address(stream) if stream else None
     if destination == "chat" and not address:
         return False
@@ -65,6 +89,7 @@ async def observe_pause(owner, wallet, stream, paused, *, evening=False):
         if previous and previous["state"] == state:
             return
         sequence = previous["data"]["sequence"] + 1 if previous else 1
+        resumed = bool(previous and previous["state"] == "paused" and not paused)
         if previous or paused:
             event_type = (
                 "feeder_requests_paused" if paused else "feeder_requests_enabled"
@@ -120,6 +145,14 @@ async def observe_pause(owner, wallet, stream, paused, *, evening=False):
                 ),
             },
         )
+
+    return resumed
+
+
+async def recover_on_resume(owner):
+    from .subscriptions import force_requery_for_user
+
+    await force_requery_for_user(None, owner, active_targets_only=True)
 
 
 async def queue_invitation(settings, stream, *, now=None):
@@ -242,9 +275,14 @@ async def process_once():
                 closing_stream = stream
                 if evening and not closing_stream:
                     closing_stream = await streams.closing_chat(owner)
-                await observe_pause(
+                resumed = await observe_pause(
                     owner, settings.herd_wallet, closing_stream, paused, evening=evening
                 )
+                if resumed:
+                    await recover_on_resume(owner)
+            from .engagement_gate import prune_deferred
+
+            await prune_deferred(owner, await crud.get_settings(owner))
             if paused is False and stream:
                 await queue_invitation(settings, stream)
         except Exception:

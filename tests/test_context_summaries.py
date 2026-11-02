@@ -188,7 +188,7 @@ async def test_member_render_current_score_from_database(
     assert "Current share: 0.61%" in content
     assert "Total: 14 points" in content
     assert "This interaction added 3 points" in content
-    assert "Shares can change before distribution." in content
+    assert "Shares can change before distribution." not in content
     assert "Treat share:" not in content
     if event_type != "member_thread":
         assert content.endswith("https://lightning-goats.com/leaderboard")
@@ -233,7 +233,8 @@ async def test_failed_and_feeder_render_distinct_database_summaries(
     )
     assert "3 active members · 65.62 total points" in content
     assert "Member allocation: 10%" in content
-    assert "2 feeder activation(s) and 2 CyberHerd payout cycle(s)" in content
+    assert "feeder activation(s)" not in content
+    assert "command" not in content.lower()
     assert "Your current points" not in content
 
 
@@ -311,7 +312,7 @@ async def test_actual_headbutt_templates_keep_context(
 
 
 @pytest.mark.anyio
-async def test_distribution_anchor_and_failed_then_join_have_own_scores(
+async def test_distribution_waits_for_real_interaction_without_synthetic_anchor(
     audit_db, monkeypatch
 ):
     await setup_member()
@@ -352,10 +353,11 @@ async def test_distribution_anchor_and_failed_then_join_have_own_scores(
         ),
         [SimpleNamespace(wallet="member@example.test", percent=10, alias="Alice")],
     )
-    anchor = next(
-        r for r in await rows("message") if r["data"]["event_type"] == "member_thread"
+    assert not any(
+        r["data"]["event_type"] == "member_thread" for r in await rows("message")
     )
-    assert anchor["data"]["values"]["current_score"]["total_point_units"] == 294
+    waiting = [r for r in await rows("thread") if r["data"]["pubkey"] == PUBKEY]
+    assert len(waiting) == 1 and waiting[0]["data"]["join_message"] is None
 
 
 @pytest.mark.anyio
@@ -375,3 +377,47 @@ async def test_headbutt_dispatch_queues_attacker_without_live_publish(
         wallet_id="herd",
     )
     assert queue.await_args.args[2]["member_pubkey"] == PUBKEY
+
+
+@pytest.mark.anyio
+async def test_zap_increase_uses_event_amount_and_actual_total(
+    messaging_db, monkeypatch
+):
+    content = await messages.render_member_message(
+        "member_increase",
+        {
+            "name": "Greeny",
+            "increase_amount": 34,
+            "new_total": 68,
+            "cyber_herd_item": {"amount": 34},
+            "current_score": {
+                "zap_sats": 68,
+                "minimum_sats": 21,
+                "repost_points": 0,
+                "like_points": 0,
+                "total_point_units": 680,
+                "share_percent": 3.444782,
+            },
+        },
+        PUBKEY,
+        "owner",
+    )
+    assert "34 sats" in content and "68" in content
+    assert "⚡ Zap: 34 sats." in content
+    assert "adding 0" not in content
+    assert "Shares can change" not in content
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "event_type,label",
+    [("existing_member_repost", "repost"), ("existing_member_reaction", "like")],
+)
+async def test_social_interaction_label_does_not_claim_a_zero_sat_zap(
+    messaging_db, event_type, label
+):
+    content = await messages.render_member_message(
+        event_type, {"name": "Alice", "increase_amount": 0}, PUBKEY, "owner"
+    )
+    assert f"Interaction: {label}." in content
+    assert "Zap: 0" not in content

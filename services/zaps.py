@@ -8,12 +8,23 @@ import httpx
 from coincurve import PublicKeyXOnly
 from lnurl import LnAddress, Lnurl, LnurlPayResponse, handle
 from lnurl.core import TOR_SOCKS
+from loguru import logger
 
 from lnbits.helpers import check_callback_url
 from lnbits.settings import settings
 
 from .. import crud
 from . import treats
+
+
+def invoice_validation_error(invoice, amount_msat, request_json):
+    if invoice.amount_msat != amount_msat:
+        return "amount_mismatch"
+    if invoice.has_expired():
+        return "expired"
+    if invoice.description_hash != hashlib.sha256(request_json.encode()).hexdigest():
+        return "description_hash_mismatch"
+    return None
 
 
 def valid_receipt_key(value):
@@ -50,6 +61,30 @@ async def _callback_invoice(metadata, amount_msat, request_json, lnurl):
     if result.get("status") == "ERROR" or not isinstance(result.get("pr"), str):
         raise ValueError("Zap callback did not return an invoice")
     return result["pr"]
+
+
+async def _interaction_context(row, data):
+    thread_row = await treats.record(data["thread"])
+    if not data.get("zap_request"):
+        original = await treats.original_thread(
+            row["user_id"],
+            data["pubkey"],
+            root=thread_row["data"].get("root") if thread_row else None,
+            token=data.get("cycle"),
+            any_channel=True,
+        )
+        if original:
+            thread_row = original
+    thread = thread_row["data"] if thread_row else {}
+    event_id = thread.get("event_id")
+    joining = (
+        await treats.record(thread["join_message"])
+        if thread.get("join_message")
+        else None
+    )
+    if joining and joining["data"].get("event_type") == "member_thread":
+        event_id = None
+    return thread, event_id
 
 
 async def member_zap_invoice(identifier, address, wallet_id, amount_msat):
@@ -92,9 +127,7 @@ async def member_zap_invoice(identifier, address, wallet_id, amount_msat):
         str(LnAddress(address).url) if "@" in address else str(Lnurl(address).url)
     )
     lnurl = bech32_encode("lnurl", convertbits(endpoint.encode(), 8, 5))
-    thread_row = await treats.record(data["thread"])
-    thread = thread_row["data"] if thread_row else {}
-    event_id = thread.get("event_id")
+    thread, event_id = await _interaction_context(row, data)
     from lnbits.extensions.cyberherd_messaging.services import sign_treat_zap_request
 
     request = data.get("zap_request")
@@ -129,11 +162,14 @@ async def member_zap_invoice(identifier, address, wallet_id, amount_msat):
         metadata, amount_msat, request_json, lnurl
     )
     invoice = bolt11.decode(payment_request)
-    if (
-        invoice.amount_msat != amount_msat
-        or invoice.description_hash != hashlib.sha256(request_json.encode()).hexdigest()
-        or invoice.has_expired()
-    ):
-        raise ValueError("Zap invoice does not match the signed request")
+    error = invoice_validation_error(invoice, amount_msat, request_json)
+    if error:
+        await _save(
+            identifier, {"zap_invoice_verified": False, "zap_invoice_error": error}
+        )
+        logger.warning(
+            "CyberHerd zap invoice rejected: {} (treat {})", error, identifier[:12]
+        )
+        raise ValueError(f"Zap invoice rejected: {error}")
     await _save(identifier, {"zap_invoice_verified": True})
     return payment_request

@@ -142,14 +142,14 @@ async def test_all_variants_render_from_separate_stored_categories(
 
 
 @pytest.mark.anyio
-async def test_database_edits_control_hint_summary_and_membership(
+async def test_database_edits_control_hint_feeder_and_membership(
     messaging_db, monkeypatch
 ):
     await crud.ensure_default_templates("owner")
     for category, content in (
         ("cyber_herd_no_treats", "Edited no treat for {name}"),
         ("repost_hint", "Edited repost hint: 3 points"),
-        ("feeder_batch_summary", "Edited summary {feedings}/{payout_cycles}"),
+        ("feeder_trigger_dict", "Historical feeder: {new_amount} sats"),
         ("kind_6_repost", "Edited repost join for {name}"),
     ):
         await messaging_db.execute(
@@ -172,7 +172,7 @@ async def test_database_edits_control_hint_summary_and_membership(
     feeder = await services.render_feeder_message(
         {"new_amount": 3456, "feedings": 3, "payout_cycles": 3}, "owner"
     )
-    assert feeder.endswith("Edited summary 3/3")
+    assert feeder == "Historical feeder: 3456 sats"
 
 
 @pytest.mark.anyio
